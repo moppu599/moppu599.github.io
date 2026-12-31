@@ -69,6 +69,71 @@
   for (const b of $('.still')) b.addEventListener('click', () => { still = !still; save('still', still ? '1' : '0'); label(); moving.forEach(apply); });
   label();
 
+  // 映像。画面に入ると音なしで流れ、映像か「音を出して…」を押すと最初から音つきで流れる。その後は、映像を押すと再生と一時停止
+  for (const box of $('.player')) {
+    const g = q => box.querySelector(q), v = g('video'), bar = g('.seek input'), tip = g('.seek output'), vol = g('.volume'), begin = g('.begin');
+    const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`, len = () => v.duration || +bar.max;
+    let own = false, inView = false, held = false, resume = false, want = null;
+    v.controls = false; v.muted = true; v.loop = true; v.volume = +vol.value;
+    const paint = t => {
+      bar.value = t; bar.style.setProperty('--p', t / len());
+      const s = clock(t); if (g('.now-at').textContent !== s) { g('.now-at').textContent = s; bar.setAttribute('aria-valuetext', `${s} / ${clock(len())}`); }
+    };
+    const state = () => {
+      const go = held ? resume : !v.paused, mute = v.muted || !v.volume;
+      box.classList.toggle('going', go); g('.play').setAttribute('aria-label', go ? '一時停止' : '再生');
+      box.classList.toggle('quiet', mute); g('.mute').setAttribute('aria-pressed', mute);
+      vol.style.setProperty('--p', mute ? 0 : v.volume); vol.value = mute ? 0 : v.volume;
+      begin.hidden = own && !v.ended; begin.lastElementChild.textContent = v.ended ? 'もう一度見る' : '音を出して最初から見る';
+    };
+    const take = () => { own = true; v.loop = false; };
+    const play = () => v.play().catch(() => {}).then(state);
+    // 動かしている間は、前の移動が終わってから次の位置へ動かす。速く動かしても映像が付いてくる
+    const seek = t => { want = Math.min(Math.max(t, 0), len()); paint(want); if (!v.readyState) { v.preload = 'auto'; v.load(); } else if (!v.seeking) flush(); };
+    const flush = () => { if (want == null || !v.readyState) return; const t = want; want = null; v.currentTime = t; };
+    const start = () => { const loud = !v.ended || !own; take(); if (loud) v.muted = false; seek(0); play(); };
+    const toggle = () => { if (v.ended) return start(); if (v.paused) { if (!own) v.muted = false; take(); play(); } else { take(); v.pause(); } state(); };
+    const preview = () => { if (own) return; inView && !still && !document.hidden ? play() : v.pause(); };
+
+    begin.addEventListener('click', start);
+    v.addEventListener('click', () => own ? toggle() : start());
+    g('.play').addEventListener('click', toggle);
+    g('.mute').addEventListener('click', () => { if (v.muted || !v.volume) { v.muted = false; if (!v.volume) v.volume = .8; } else v.muted = true; if (!v.muted) take(); state(); });
+    vol.addEventListener('input', () => { v.volume = +vol.value; v.muted = !+vol.value; if (!v.muted) take(); state(); });
+    bar.addEventListener('input', () => { if (!held) { held = true; resume = !v.paused; take(); v.pause(); state(); } seek(+bar.value); });
+    const drop = () => { if (!held) return; held = false; if (resume) play(); state(); };
+    bar.addEventListener('change', drop); bar.addEventListener('pointercancel', drop);
+    box.addEventListener('keydown', ev => {
+      if (ev.target === vol || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const d = { ArrowLeft: -3, ArrowRight: 3 }[ev.key];
+      if (d) { ev.preventDefault(); take(); seek((want ?? v.currentTime) + d); state(); }
+      else if (ev.key === ' ' && ev.target === bar) { ev.preventDefault(); toggle(); }
+    });
+    // 指している位置の時間を出す
+    const point = ev => { const r = bar.getBoundingClientRect(), x = Math.min(Math.max((ev.clientX - r.left - 9) / (r.width - 18), 0), 1); tip.textContent = clock(x * len()); tip.style.setProperty('--x', x); };
+    bar.addEventListener('pointermove', point); bar.addEventListener('pointerdown', point);
+    // なめらかに進むよう、再生中は画面の更新ごとに位置を描く
+    const run = () => { if (!v.paused && want == null) paint(v.currentTime); if (!v.paused) requestAnimationFrame(run); };
+    v.addEventListener('play', () => { state(); run(); });
+    v.addEventListener('pause', state); v.addEventListener('ended', state); v.addEventListener('volumechange', state);
+    v.addEventListener('loadedmetadata', () => { bar.max = v.duration; flush(); });
+    v.addEventListener('seeked', () => { if (want != null) return flush(); if (!held) paint(v.currentTime); state(); });
+
+    const full = g('.full');
+    if (!box.requestFullscreen && !v.webkitEnterFullscreen) full.hidden = true;
+    full.addEventListener('click', () => {
+      if (document.fullscreenElement) return document.exitFullscreen();
+      if (!own) start();
+      box.requestFullscreen ? box.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen();
+    });
+    document.addEventListener('fullscreenchange', () => full.setAttribute('aria-label', document.fullscreenElement ? '全画面をやめる' : '全画面で見る'));
+    // 画面から外れたら止める。自分で再生した後は、戻っても勝手には始めない
+    new IntersectionObserver(([x]) => { inView = x.isIntersecting; if (own && !inView) v.pause(); preview(); }, { threshold: .35 }).observe(g('.stage'));
+    document.addEventListener('visibilitychange', preview);
+    for (const b of $('.still')) b.addEventListener('click', preview);
+    paint(0); state();
+  }
+
   // しぼり込みをURLに残す（戻ったときや、人に送ったときも同じ表示になる）
   const q = new URLSearchParams(location.search).get('show');
   for (const r of $('[name=f]')) {
